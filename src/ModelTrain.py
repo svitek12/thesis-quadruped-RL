@@ -87,18 +87,28 @@ def separate_policy_kwargs(obs_seq_len):
                 actor_dim=10*obs_seq_len, critic_dim=14*obs_seq_len)
 
 
-def train_PPO():
+def create_or_load_model(algo_cls, policy, env, policy_kwargs, pretrained_path=None, **hyperparams):
+    if pretrained_path is None:
+        return algo_cls(policy, env, policy_kwargs=policy_kwargs, **hyperparams)
+
+    print(f"Loading pretrained model from: {pretrained_path}")
+    return algo_cls.load(pretrained_path, env=env, **hyperparams)
+
+
+def train_PPO(pretrained_path=None, start_curriculum_weight=0.1):
     control_step = 2
     obs_seq_len = 2
     training_nickname = "PPO_v63"
     model_name = 'PPO'
 
-    SteppingRobotEnv = make_vec_env(training_nickname, control_step, obs_seq_len, 0.1)
+    SteppingRobotEnv = make_vec_env(training_nickname, control_step, obs_seq_len, start_curriculum_weight)
 
-    model = PPO(
+    model = create_or_load_model(
+    PPO,
     CustomSeparatePolicy,
     SteppingRobotEnv,
     policy_kwargs=separate_policy_kwargs(obs_seq_len),
+    pretrained_path=pretrained_path,
     verbose=1,
     n_steps=3000, # 3000 dla control_step=2, 2000 dla control_step=4
     batch_size=500, # 500 dla control_step=2, 300 dla control_step=4
@@ -109,18 +119,20 @@ def train_PPO():
     return training_loop(model, SteppingRobotEnv, training_nickname, control_step, model_name)
 
 
-def train_A2C():
+def train_A2C(pretrained_path=None, start_curriculum_weight=0.1):
     control_step = 2
     obs_seq_len = 2
     training_nickname = "A2C_v8"
     model_name = 'A2C'
 
-    SteppingRobotEnv = make_vec_env(training_nickname, control_step, obs_seq_len)
+    SteppingRobotEnv = make_vec_env(training_nickname, control_step, obs_seq_len, start_curriculum_weight)
 
-    model = A2C(
+    model = create_or_load_model(
+        A2C,
         CustomSeparatePolicy,
         SteppingRobotEnv,
         policy_kwargs=separate_policy_kwargs(obs_seq_len),
+        pretrained_path=pretrained_path,
         verbose=1,
         n_steps=250,
         learning_rate=1e-4,
@@ -135,23 +147,26 @@ def train_A2C():
     return training_loop(model, SteppingRobotEnv, training_nickname, control_step, model_name)
 
 
-def train_SAC():
+def train_SAC(pretrained_path=None, start_curriculum_weight=0.5):
     control_step = 2
     obs_seq_len = 2
     training_nickname = "SAC_v6"
     model_name = 'SAC'
 
-    SteppingRobotEnv = make_vec_env(training_nickname, control_step, obs_seq_len, 0.5)
+    SteppingRobotEnv = make_vec_env(training_nickname, control_step, obs_seq_len, start_curriculum_weight)
 
     policy_kwargs = dict(
         activation_fn=nn.ReLU,
         net_arch=dict( pi=[128, 64], qf=[128, 64] )
     )
 
-    model = SAC(
+    # Uwaga: bufor powtórek nie jest zapisywany w .zip - po wczytaniu zapełnia się od nowa
+    model = create_or_load_model(
+        SAC,
         "MlpPolicy",
         SteppingRobotEnv,
         policy_kwargs=policy_kwargs,
+        pretrained_path=pretrained_path,
         learning_rate=3e-4,
         buffer_size=1000000,
         learning_starts=10000,
@@ -385,6 +400,8 @@ if __name__ == "__main__":
 
     train_parser = subparsers.add_parser("train")
     train_parser.add_argument("--algo", choices=ALGORITHMS.keys(), default="ppo")
+    train_parser.add_argument("--model", default=None, help="path to a saved .zip model to continue training from")
+    train_parser.add_argument("--curriculum", type=float, default=None, help="starting curriculum weight (default depends on algo)")
 
     eval_parser = subparsers.add_parser("evaluate")
     eval_parser.add_argument("--algo", choices=ALGORITHMS.keys(), default="ppo")
@@ -394,6 +411,9 @@ if __name__ == "__main__":
     args = parser.parse_args()
 
     if args.command == "train":
-        {"ppo": train_PPO, "a2c": train_A2C, "sac": train_SAC}[args.algo]()
+        train_kwargs = {"pretrained_path": args.model}
+        if args.curriculum is not None:
+            train_kwargs["start_curriculum_weight"] = args.curriculum
+        {"ppo": train_PPO, "a2c": train_A2C, "sac": train_SAC}[args.algo](**train_kwargs)
     else:
         evaluate_model(args.algo, args.model, args.episodes)
